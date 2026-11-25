@@ -20,26 +20,40 @@ available independently.
 
 The vLLM order is:
 
-1. [#59958](https://github.com/vllm-project/vllm/pull/59958): disk-offloaded PLE tables, using #56273's NVFP4 support already in main. This supersedes the earlier #58815-based host-file-gather implementation.
-2. [#59740](https://github.com/vllm-project/vllm/pull/59740) and [#60226](https://github.com/vllm-project/vllm/pull/60226): sparse draft vocabulary, including quantized heads.
-3. [#60068](https://github.com/vllm-project/vllm/pull/60068): adaptive draft depth.
-4. [#54912](https://github.com/vllm-project/vllm/pull/54912): QSA ring sizing.
-5. [#50897](https://github.com/vllm-project/vllm/pull/50897): lookahead-aware prefix hashing.
-6. [#54614](https://github.com/vllm-project/vllm/pull/54614): dynamic NVFP4 linear kernels.
-7. [#54617](https://github.com/vllm-project/vllm/pull/54617): dynamic NVFP4 MoE.
-8. [#60252](https://github.com/vllm-project/vllm/pull/60252): DFlash2 draft cache block sizing.
-9. [#59021](https://github.com/vllm-project/vllm/pull/59021) and [#59025](https://github.com/vllm-project/vllm/pull/59025): separate unquantized linear selection and cuDNN BF16 GEMMs.
-10. The supplied 32,768-token Flash Next draft vocabulary.
-11. [#60646](https://github.com/vllm-project/vllm/pull/60646): CSF-compressed NVFP4 scale loading.
-12. Wheel package-data inclusion for the draft vocabulary.
-13. The local Flash Next FP4 mod from `mods/draft/flash-next-fp4`:
+1. [#59740](https://github.com/vllm-project/vllm/pull/59740) and [#60226](https://github.com/vllm-project/vllm/pull/60226): sparse draft vocabulary, including quantized heads.
+2. [#60068](https://github.com/vllm-project/vllm/pull/60068): adaptive draft depth.
+3. [#54912](https://github.com/vllm-project/vllm/pull/54912): QSA ring sizing.
+4. [#50897](https://github.com/vllm-project/vllm/pull/50897): invalidate stale lookahead hashes on streaming updates. Core and connector hashing are now supplied by upstream #61589 and #64096.
+5. [#54614](https://github.com/vllm-project/vllm/pull/54614): dynamic NVFP4 linear kernels.
+6. [#54617](https://github.com/vllm-project/vllm/pull/54617): dynamic NVFP4 MoE.
+7. [#59021](https://github.com/vllm-project/vllm/pull/59021): separate unquantized linear selection.
+8. The supplied 32,768-token Flash Next draft vocabulary.
+9. [#60646](https://github.com/vllm-project/vllm/pull/60646): CSF-compressed NVFP4 scale loading.
+10. Wheel package-data inclusion for the draft vocabulary.
+11. The local Flash Next FP4 mod from `mods/draft/flash-next-fp4`:
     opt-in resident CSF expert scales, ModelOpt dispatch, nested scale loading,
     weight-transfer helpers, and post-load host-heap trimming. Its vocabulary
     path is packaged alongside the identical existing vocabulary.
-14. `17-flash-next-b12x-loader.patch`: opt-in `--load-format b12x` for Flash
+12. `17-flash-next-b12x-loader.patch`: opt-in `--load-format b12x` for Flash
     Next and its embedded MTP draft on Spark, using FlashInfer's checkpoint
     reader and the weight-transfer helpers supplied by patch 16.
+13. [#65182](https://github.com/vllm-project/vllm/pull/65182): reuse MRV2's
+    persistent Mamba2 aligned state indices and accepted-token buffers as CUDA
+    graph inputs, avoiding redundant metadata copies. Frozen at
+    `26490d2c7b9646bb722e20873e0127a52f10417d`, with upstream aliasing tests.
+14. Gather MLA prefill queries before latent expansion under decode context
+    parallelism. Set `mla_dcp_query_gather_min_tokens` to a positive threshold
+    to enable it. The default is zero. [vLLM #66906](https://github.com/vllm-project/vllm/pull/66906)
+15. Enable decode context parallelism in the FlashInfer sparse MLA backend on
+    SM120 and SM121 with BF16 queries and a packed FP8 KV cache.
+    [vLLM #66909](https://github.com/vllm-project/vllm/pull/66909)
+16. Support NVIDIA Nemotron Labs Dory-1.5 models, including gated delta
+    product layers, per-request recurrent loop counts, and prefix caching
+    by loop count. [vLLM #69214](https://github.com/vllm-project/vllm/pull/69214)
 
+Disk-offloaded PLE tables from
+[#59958](https://github.com/vllm-project/vllm/pull/59958) are supplied by upstream
+commit `b44a48cef1c08cbdc30a0953c724f18cd434e612`; duplicate patch 01 is retired.
 [#55601](https://github.com/vllm-project/vllm/pull/55601) is already in the
 validated upstream base. Quantized draft heads from
 [#59973](https://github.com/vllm-project/vllm/pull/59973) are supplied by upstream
@@ -50,6 +64,12 @@ modified a BF16-only warmup workaround that upstream
 The series retains the current full-model autotune path, including cuDNN, and
 does not restore the obsolete 32-token cap or BF16-only pass.
 
+DFlash2 divisor-aware cache sizing from
+[#60252](https://github.com/vllm-project/vllm/pull/60252) and cuDNN BF16 GEMMs from
+[#59025](https://github.com/vllm-project/vllm/pull/59025) are supplied by upstream
+commits `59519ec0ee0bc6b124c60fd50a82e94de98933e1` and
+`ca3c154d26749c2b59d9d99050d2bd631d2c63f7`; duplicate patches 09 and 11 are retired.
+
 The FlashInfer series contains
 [#5943](https://github.com/flashinfer-ai/flashinfer/pull/5943)
 (SM12x CuTe DSL MXFP8 GEMMs), at head
@@ -59,6 +79,171 @@ Canonical NVFP4 W4A4 MoE from
 upstream commit `397b9607c83cf201f3c44684c555c3698869b6bd`.
 
 ## Integration and refresh
+
+On November 23 the complete series applied to vLLM
+`179ebd9896cff5fddc27f622649ff4c99ed5c733` and FlashInfer
+`560d7e296484ce898d1ff508a02916f51ad2287d` from clean source archives.
+All eleven vendored PR heads match their patch headers. vLLM #59021 and
+#60646 closed without merging. Patch 10 still supplies independent unquantized
+linear selection, and patches 16 and 17 still use the CSF decoder from patch 14.
+The separate Python authentication backport tracks closed, unmerged #58028 at
+`ab14efdfba010131813212021363282d1b41f2e3`.
+
+The selected FlashInfer already includes the output fix from #9765. The
+shared cuDNN patcher skips that source and lifts the cap from vLLM #68566 on
+the selected vLLM source. The CUDA-on-WSL guard is already present in vLLM.
+All 40 regular-series tests passed with CPU Torch and NumPy.
+
+On November 21 the regular series was replayed on vLLM
+`a5a902d02328e48493775ed75e352059e9d3b3b0` and FlashInfer
+`9bd0a68c94687ad920d2de04284370397a073798`. All vendored PR heads still
+match their patch headers. Closed vLLM #60646 still supplies the CSF decoder.
+The sparse draft vocabulary and SM12x MXFP8 patches were refreshed against
+the new source. The local cuBLASLt patch keeps FlashInfer's policy and tactic
+pool cache identity, compares normalized tactics across ranks on a cache hit,
+and returns the original rank-local tactics. The #58028 middleware adaptation
+preserves Starlette's segment-aware route lookup on newer vLLM revisions.
+
+The November 16 refresh fixes the FlashInfer patch conflict reproduced in
+pipeline 398, job 733, on `a2e3d1e7075edf57c87248c63f206c3a3b87a185`.
+Upstream added batch-invariant benchmarks and multi-runner CuTe DSL dispatch.
+Patch 02 preserves them while routing SM120/121 to its own kernels before
+SM100 experimental runner selection. Mixed auto-backend lists retain upstream
+CuTe DSL tuning; explicit SM12x CuTe DSL keeps its CUPTI configuration.
+
+Replaying vLLM `b409a4f0d787fdddb75ec2e8ddb6dfcfd36235b7` exposed follow-on
+conflicts in patches 03, 04, 05, 07, 08, 10, 16 and 18. The refresh uses current
+speculative configuration, cache-manager and Mamba interfaces, preserves NVFP4
+embedding dispatch, and retires merged #60252/#59025 and removed Model Runner
+V1/Qwen2MoE hunks. Confidence stopping now uses upstream's separate drafted and
+verified metrics, excluding stale slots without discarding the proposal count
+when verification is shorter. The SWA helper recognizes the merged divisor fix
+through the new per-layer cache API and preserves backend constraints.
+
+Fresh archive replays pass without historical patch-base objects: FlashInfer
+on the failed revision and main `45e0842d4a48b5849422e2f55b04af5e8b7a7163`,
+and all 13 vLLM entries on the revision above. FlashInfer's loader include-order
+fix and compilation of all 17 changed Python files pass on both revisions.
+All 19 vLLM source patchers, CUTLASS pinning and compilation of all 77 changed
+Python files pass. All 39 series regressions, 29 SWA tests and 109 build checks
+pass. GPU compilation and inference remain for CI.
+
+The November 6 refresh fixes pipeline 388, job 711, which stopped in the
+FlashInfer MXFP8 patch on `555dd84ea4d94890c095dddf5144291861368818`. The
+autotuner now records all candidate timings and confirms near ties before
+publishing a winner. The optional first-tactic margin is applied after that
+selection, so both the cached tactic and its selection record agree. The
+SM12x requirement retains upstream's new `batch_invariant` argument. CUPTI
+selection, distributed fallback and ordinary tuning remain intact.
+
+Checking vLLM main `ad457ad7440bf0da7a7a8edd67ba9e66a9dec590` exposed subsequent
+conflicts in patches 01, 03, 06, 07, 14 and 16. Merged #59958 is retired along
+with its backport-only fixtures and four tests; upstream supplies disk offload
+and its newer staging changes. The remaining refreshes preserve ngram defaults,
+streaming's `extend_from_slice` and prefix-cache hit limit, config hash tests,
+EPLB expert filtering and external-weight memory accounting. Host-heap trimming
+still runs after loading and before recalculating the fallback memory budget.
+The API-key helper accepts the revised CLI help mentioning `/cohere`, with
+the same authentication policy and validation before writing either file.
+
+Fresh archives replay the FlashInfer series on the failed revision and main
+`b1cc4f35a5e30bdf378ccb5f6c398ce154375774`, without historical patch-base objects.
+The loader include-order fix and compilation of all 17 changed Python files
+pass on both. All 15 remaining vLLM entries replay: merged patch 09 skips and
+the other 14 apply. All 19 source patchers, CUTLASS pinning and compilation of
+all 81 changed Python files pass. All 39 series regressions, nine API-key
+tests and 109 build checks pass. GPU compilation and inference remain for CI.
+
+The November 4 follow-up refresh catches a new patch 18 conflict after the
+successful pipeline 386, job 708, built vLLM
+`c902b75ac1239b07f1f6816965479765f75726ee`. On main
+`46f36fa294559d080edc61a09e5b57826218a2bf`, upstream's FlashInfer ReplaySSM
+support changed `MambaHybridModelState` initialization. Patch 18 now allocates
+its persistent accepted-token batch after the existing align-mode flag,
+preserving ReplaySSM's query-start tracking, prefill buffer and shared Mamba
+context initialization. The graph-input aliasing and fallback paths remain.
+
+All 16 vLLM entries replay from a fresh archive without historical patch-base
+objects: patches 01 and 09 skip, and the remaining 14 apply. All 19 source
+patchers, CUTLASS pinning and compilation of all 81 changed Python files pass.
+The FlashInfer series and loader include-order helper also pass on
+`9ae6fe46349bb4aff8e2c82b07ce4412f1c69518`; all 17 changed Python files compile.
+All 40 series tests and 109 build checks pass. The new regression covers
+ReplaySSM with and without align mode and speculative decoding, including
+separate batch and per-request acceptance buffers. GPU compilation and
+inference remain for CI.
+
+The November 4 refresh fixes pipeline 386, job 705, which stopped at patch 04
+on vLLM `790be385c8a69f45ec9a7a85ef00836d1684060f`. Upstream moved the shared
+autoregressive decode loop into `AutoRegressiveSpeculator` and moved decode
+graph shapes into `VllmConfig.get_decode_cudagraph_query_lens`. Patch 04 now
+uses those interfaces, preserving metadata construction before confidence
+checks, distributed dispatch, graph specialization and decode hooks. Adaptive
+verification lengths retain their single-request limits; full and fallback
+depths support larger batches within upstream's request and token budgets.
+
+Newer main already includes #60252. Patch 09 now matches its merged test
+imports and type narrowing, allowing the existing reverse-apply check to
+recognize it without changing its runtime code. It remains in the series for
+the failed revision, where that fix is still needed.
+
+All 16 entries replay from fresh archives of the failed revision and main
+`101cfd10011bc104849622709b8f59d7ea9d1ff9`, without historical patch-base
+objects. Patch 01 skips on both; patch 09 also skips on main. All 19 subsequent
+source patchers, including the WSL helper, and CUTLASS pinning pass. All changed
+Python files compile: 83 on the failed revision and 81 on main. All 39 series
+tests pass with CPU tensor dependencies, including adaptive/fixed draft
+forwarding, metadata ordering, fused-decode selection, distributed dispatch
+and graph budgets. All 109 build checks pass. GPU wheel compilation and
+inference remain for CI.
+
+The November 3 refresh fixes pipeline 385, job 702, which stopped at patch 04
+on vLLM `c7a760751977e4e3396d586956d8767a9bc44a82`. Adaptive draft dispatch now
+preserves upstream's `decode_graph_eligible` check, including rejection of short
+prefills. Replaying the remaining series exposed conflicts in patches 06, 08
+and 17. Patch 08 retains the new `refill_derived` import. Patch 17 routes scoped
+checkpoint transfers through upstream's `copy_weight_` helper after its
+integrated-GPU mmap prefaulting, preserving both normal copies and deferred
+loader reads.
+
+Upstream [#64096](https://github.com/vllm-project/vllm/pull/64096), commit
+`75be1384286d6f4c5ca3ad493bc9390159d93f5b`, now supplies connector lookahead
+hashing alongside core [#61589](https://github.com/vllm-project/vllm/pull/61589).
+Patch 06 retains only the streaming-session invalidation fix and its regression.
+The superseded backports and their fixtures are retired, preserving upstream's
+configuration-time connector capability API, multi-token lookahead, Mooncake
+replay handling and prefix-cache tests. Patch 18 adds #65182 without changes to
+its runtime code.
+
+All 16 entries replay from fresh archives of the failed revision and main
+`39dbf518390ddbadf05c6712ee6aefa1c9190219`, without historical patch-base objects:
+merged patch 01 skips and the other 15 apply. All 19 subsequent source patchers,
+CUTLASS pinning and compilation of all 83 changed Python files pass on both
+revisions. All 35 series tests pass with CPU tensor dependencies, including
+graph eligibility, multi-token streaming invalidation, mmap prefaulting and
+Mamba buffer aliasing/fallback padding. The loader suite has 28 passes and one
+GPU-only skip; all 109 build checks pass. GPU wheel compilation and inference
+remain for CI.
+
+The November 2 refresh fixes pipeline 384, job 700,
+which stopped at patch 06 on vLLM `5c8ae7c74aaa99d1f7fbeea942fd7282e3413810`.
+Mooncake's new `supports_divergent_local_hybrid_hits` property now coexists with
+the patch's lookahead-hash capability. Replaying the remaining series exposed
+additional conflicts in patches 07, 08, and 16. Their refreshed sections keep
+upstream's removal of the batch-invariant W4A16 test, DeepSeek indexer
+autotuning, expanded MonoKernel documentation, and worker VMM driver import.
+Dynamic NVFP4 logits warmup and host-heap trimming remain intact.
+
+All 15 entries replay from fresh archives of the failed revision and current
+main `bb197a852fbc3bf0a2b15bd57189dde616bf12c5`, without historical patch-base
+objects: merged patch 01 skips and the remaining 14 apply. All 19 subsequent
+source patchers and CUTLASS pinning pass; all 108 changed Python files compile
+on both revisions. The 37-test series suite has 35 passes and two optional
+tensor-dependency skips; all 109 build checks pass. New regressions exercise
+both Mooncake capability properties and preservation of indexer autotuning
+with dynamic NVFP4, including draft-expanded token buckets and attention
+skipping. GPU compilation and inference remain for CI. Pipeline 384's B12X
+build, tests, and image publication succeeded independently.
 
 The October 31 refresh follows pipeline 382's patch 06 conflict on vLLM
 `87cb835db2bbbaa03e3faa6ae588ba92dce1eea4`. Upstream added a Qwen3.5 multi-module
