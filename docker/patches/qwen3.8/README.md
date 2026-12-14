@@ -37,19 +37,20 @@ The vLLM order is:
 12. `17-flash-next-b12x-loader.patch`: opt-in `--load-format b12x` for Flash
     Next and its embedded MTP draft on Spark, using FlashInfer's checkpoint
     reader and the weight-transfer helpers supplied by patch 16.
-13. [#65182](https://github.com/vllm-project/vllm/pull/65182): reuse MRV2's
-    persistent Mamba2 aligned state indices and accepted-token buffers as CUDA
-    graph inputs, avoiding redundant metadata copies. Frozen at
-    `26490d2c7b9646bb722e20873e0127a52f10417d`, with upstream aliasing tests.
-14. Gather MLA prefill queries before latent expansion under decode context
+13. Gather MLA prefill queries before latent expansion under decode context
     parallelism. Set `mla_dcp_query_gather_min_tokens` to a positive threshold
     to enable it. The default is zero. [vLLM #66906](https://github.com/vllm-project/vllm/pull/66906)
-15. Enable decode context parallelism in the FlashInfer sparse MLA backend on
+14. Enable decode context parallelism in the FlashInfer sparse MLA backend on
     SM120 and SM121 with BF16 queries and a packed FP8 KV cache.
     [vLLM #66909](https://github.com/vllm-project/vllm/pull/66909)
-16. Support NVIDIA Nemotron Labs Dory-1.5 models, including gated delta
+15. Support NVIDIA Nemotron Labs Dory2.0 models, including gated delta
     product layers, per-request recurrent loop counts, and prefix caching
     by loop count. [vLLM #69214](https://github.com/vllm-project/vllm/pull/69214)
+16. Pass the shared FC1 activation scale as a scalar when FlashInfer CUTLASS
+    receives pre-quantized NVFP4 tokens. vLLM repeats the same calibrated scale
+    for each expert during weight preparation. A vector selects per-expert
+    scaling in FlashInfer and prevents both Gemma NVFP4 recipes from starting.
+    [FlashInfer #10373](https://github.com/flashinfer-ai/flashinfer/pull/10373)
 
 Disk-offloaded PLE tables from
 [#59958](https://github.com/vllm-project/vllm/pull/59958) are supplied by upstream
@@ -79,6 +80,65 @@ Canonical NVFP4 W4A4 MoE from
 upstream commit `397b9607c83cf201f3c44684c555c3698869b6bd`.
 
 ## Integration and refresh
+
+The December 13 regular stack applies to vLLM
+`b052dcda175ed3cd9c912dce9ee367c4a54db757` and FlashInfer
+`4dccc37c68803818aa5b4bc2a765532fbe58d5a7`. All vendored PR heads
+match their recorded revisions. Patch 17 follows the upstream Mamba slice
+copy and flushes deferred checkpoint reads before the composed loader
+transforms dense weights or computes the sparse update mask. Patch 22
+registers the Dory2 graph boundary alongside the expanded Zaya operator list.
+
+The December 12 regular stack applies to vLLM
+`5f121cffb49909094ea8bc34ed6523656296afb0` and FlashInfer
+`e6ef468cd7ecd78036bd35bcb720618dfcc12115`. All vendored PR heads still
+match the recorded revisions, including the #60226 update in patch 21.
+Patch 04 retains the array-based adaptive verification call, and FlashInfer
+patch 02 preserves the cuDNN batched MXFP8 input handling.
+Patch 03 keeps DFlash's attention-context import and follows the AMD MTP
+import cleanup. Patches 04, 07 and 10 follow the target configuration changes,
+including the runtime default for FlashInfer autotuning. Patch 22 registers
+the Dory2 graph boundary in the target attention operator list. The cuDNN
+patcher skips both regular sources at these revisions.
+
+The December 9 regular stack targets vLLM
+`f6313a38f91b86a0bfb64e1a3899620fe9570ce5` and FlashInfer
+`f1d6774a7565e5fe4645d80833353ae399ef643a`. The vendored PR heads are
+unchanged. Patch 21 carries the current #60226 revision on top of patch 03.
+Patch 03 preserves the target's shared-head assertion on AMD and NVIDIA.
+Patch 16 retains the GPU worker's peak-tracking imports. Patch 17 skips
+checkpoint reads for the embeddings and output head that Qwen4 MTP shares
+with its target, and exercises lazy loader selection through
+`get_model_loader_cls`. Closed, unmerged #54912, #59021 and #60646 remain
+necessary for QSA ring sizing, independent linear backend selection and CSF
+scale decoding respectively.
+
+The December 4 regular series applied to vLLM
+`2dab11399a5f302f93101fc696284640974564d0` and FlashInfer
+`66180d5d4d9ecd6dce29584f90f1272eeb52dbe6`. The vendored PR heads are
+unchanged. vLLM patches 03 and 21 follow upstream's removal of unused logger
+imports. Patch 22 registers Dory2 alongside the new Ergo entries. FlashInfer
+patch 03 compares rank-normalized tactic keys while retaining upstream's
+cache invalidation on group rejection and cleanup after successful selection.
+
+The December 2 regular stack was checked on vLLM
+`44693d5111dff8a720b76311e4d81f28cb56be1d` and FlashInfer
+`7d7a8146674b7f3cd507b3d8cf0f3a8bdd3d25b5`. Patch 05 tracks #54912 at
+`83eb5568c0d8048ac33ff97ace373fdcecaeac65`. The upstream QSA planner
+aligns the shared attention block to a multiple of the power-of-two raw ring
+size. The backport then chooses the smallest bounded whole-group ring that
+divides the planned block.
+
+The November 30 regular target `18936e9e24c777ca476bc1612e297f337688f503`
+includes [#65182](https://github.com/vllm-project/vllm/pull/65182) at
+`1687c2e0aa82f1aa384c2ca47212918486380906`. The full patch, including
+its aliasing tests, passes a reverse application check on this target.
+
+On November 26 the regular series was validated on vLLM
+`e4ac319d203f3dad675d71b0b36e35e293ec291f` and FlashInfer
+`74fb3fb8a64cd36b8f4452a5ef1a7f865eef013e`. Patch 08 preserves the
+updated monokernel documentation. Patch 18 tracks the revised Mamba2
+per-group graph-input binding and its ReplaySSM staging tests.
 
 On November 23 the complete series applied to vLLM
 `179ebd9896cff5fddc27f622649ff4c99ed5c733` and FlashInfer

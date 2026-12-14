@@ -646,13 +646,13 @@ index 000000000000..a3ca9208eee9
 +    assert reduced > 1.0
 +    assert reduced >= 0.9 * stock
 diff --git a/vllm/config/speculative.py b/vllm/config/speculative.py
-index 1c567e9354f1..525d4fa2c8c6 100644
+index 38e8361ec9c9bcd498fdd0828d689cf9f18c2649..391bb7514ffdfe656248153b1e4b8bbfd5aee8c4 100644
 --- a/vllm/config/speculative.py
 +++ b/vllm/config/speculative.py
-@@ -556,6 +556,24 @@ class SpeculativeConfig:
+@@ -543,6 +543,24 @@ class SpeculativeConfig:
      O(2 * tp_size) per token. Only applies to greedy draft selection in
      non-tree speculation."""
- 
+
 +    draft_token_map: str | None = None
 +    """Path to a list of target token ids that the drafter may propose
 +    (FR-Spec). The drafter's shared lm_head is restricted to these rows, which
@@ -674,10 +674,10 @@ index 1c567e9354f1..525d4fa2c8c6 100644
      # Ngram proposer configuration
      prompt_lookup_max: int | None = Field(default=None, ge=1)
      """Maximum size of ngram token window when using Ngram proposer. Defaults
-@@ -1488,6 +1506,14 @@ class SpeculativeConfig:
+@@ -1569,6 +1587,14 @@ class SpeculativeConfig:
                  )
          config_cls.apply_options(self)
- 
+
 +        if self.draft_token_map is None and self.draft_token_map_dynamic_rows > 0:
 +            raise ValueError("draft_token_map_dynamic_rows requires draft_token_map.")
 +
@@ -686,9 +686,9 @@ index 1c567e9354f1..525d4fa2c8c6 100644
 +                f"draft_token_map requires method 'mtp', got {self.method!r}."
 +            )
 +
-         if self.prefill_context_kv_only:
-             if not config_cls.projects_context_kv:
-                 raise ValueError(
+         if self.prefill_context_kv_only and not config_cls.projects_context_kv:
+             raise ValueError(
+                 "prefill_context_kv_only is not supported with speculative "
 diff --git a/vllm/model_executor/layers/draft_vocab.py b/vllm/model_executor/layers/draft_vocab.py
 new file mode 100644
 index 000000000000..6c6825a0f5ac
@@ -1521,6 +1521,7 @@ index 000000000000..6c6825a0f5ac
 +        # the target lm_head after weight updates.
 +        model.draft_token_map_head = draft_vocab.rows
 diff --git a/vllm/model_executor/layers/quantization/online/lm_head.py b/vllm/model_executor/layers/quantization/online/lm_head.py
+index 57bb87301e42d6208f3f1bd937462eaf3700b7a9..35a3d6197eef38dd3f70d8ed72e1584bcd45744d 100644
 --- a/vllm/model_executor/layers/quantization/online/lm_head.py
 +++ b/vllm/model_executor/layers/quantization/online/lm_head.py
 @@ -32,5 +32,6 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
@@ -1529,7 +1530,7 @@ diff --git a/vllm/model_executor/layers/quantization/online/lm_head.py b/vllm/mo
 +    VocabParallelEmbedding,
  )
  from vllm.model_executor.model_loader.reload.layerwise import get_layerwise_info
- from vllm.model_executor.utils import replace_parameter, set_weight_attrs
+ from vllm.model_executor.parameter import (
 @@ -218,6 +219,10 @@
  
  
@@ -1773,18 +1774,18 @@ index b95983824232..9fb40107a312 100644
      def combine_hidden_states(
          self,
 diff --git a/vllm/model_executor/models/qwen3_5_mtp.py b/vllm/model_executor/models/qwen3_5_mtp.py
-index c8f0301badfc..8cdc5705e72f 100644
+index 86a9366..26872b5 100644
 --- a/vllm/model_executor/models/qwen3_5_mtp.py
 +++ b/vllm/model_executor/models/qwen3_5_mtp.py
-@@ -12,6 +12,7 @@ from vllm.compilation.decorators import support_torch_compile
+@@ -11,6 +11,7 @@ from transformers import Qwen3_5MoeTextConfig, Qwen3_5TextConfig
+ from vllm.compilation.decorators import support_torch_compile
  from vllm.config import VllmConfig
  from vllm.distributed import tensor_model_parallel_all_gather
- from vllm.logger import init_logger
 +from vllm.model_executor.layers.draft_vocab import DraftVocab
  from vllm.model_executor.layers.linear import ColumnParallelLinear
  from vllm.model_executor.layers.logits_processor import LogitsProcessor
  from vllm.model_executor.layers.vocab_parallel_embedding import (
-@@ -224,6 +225,12 @@ class Qwen3_5MTP(LocalArgmaxMixin, nn.Module, SupportsMultiModal, SupportsPP):
+@@ -221,6 +222,12 @@ class Qwen3_5MTP(LocalArgmaxMixin, nn.Module, SupportsMultiModal, SupportsPP):
              self.lm_head = self.lm_head.tie_weights(self.model.embed_tokens)
  
          self.logits_processor = LogitsProcessor(config.vocab_size)
@@ -1797,7 +1798,7 @@ index c8f0301badfc..8cdc5705e72f 100644
  
          self.make_empty_intermediate_tensors = (
              self.model.make_empty_intermediate_tensors
-@@ -279,7 +286,7 @@ class Qwen3_5MTP(LocalArgmaxMixin, nn.Module, SupportsMultiModal, SupportsPP):
+@@ -276,7 +283,7 @@ class Qwen3_5MTP(LocalArgmaxMixin, nn.Module, SupportsMultiModal, SupportsPP):
          hidden_states: torch.Tensor,
          spec_step_idx: int = 0,
      ) -> torch.Tensor | None:
@@ -1806,7 +1807,7 @@ index c8f0301badfc..8cdc5705e72f 100644
  
      def get_top_tokens(
          self,
-@@ -306,7 +313,11 @@ class Qwen3_5MTP(LocalArgmaxMixin, nn.Module, SupportsMultiModal, SupportsPP):
+@@ -303,7 +310,11 @@ class Qwen3_5MTP(LocalArgmaxMixin, nn.Module, SupportsMultiModal, SupportsPP):
                  yield name, weight
  
          loader = AutoWeightsLoader(self)
@@ -1820,18 +1821,18 @@ index c8f0301badfc..8cdc5705e72f 100644
  
  class Qwen3_5MoeMTP(Qwen3_5MTP, QwenNextMixtureOfExperts):
 diff --git a/vllm/model_executor/models/qwen3_dflash.py b/vllm/model_executor/models/qwen3_dflash.py
-index ac6e386f28fb..54d9a4cdd36c 100644
+index 2811b1b8..048c8ea7 100644
 --- a/vllm/model_executor/models/qwen3_dflash.py
 +++ b/vllm/model_executor/models/qwen3_dflash.py
-@@ -18,6 +18,7 @@ from vllm.distributed import (
- )
+@@ -19,6 +19,7 @@ from vllm.distributed import (
  from vllm.logger import init_logger
  from vllm.model_executor.layers.attention import Attention
+ from vllm.model_executor.layers.attention.attention import get_attention_context
 +from vllm.model_executor.layers.draft_vocab import draft_logits_to_target
  from vllm.model_executor.layers.layernorm import RMSNorm
  from vllm.model_executor.layers.linear import (
      QKVParallelLinear,
-@@ -948,17 +949,9 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
+@@ -1108,17 +1109,9 @@ class DFlashQwen3ForCausalLM(Qwen3ForCausalLM):
          hidden_states: torch.Tensor,
      ) -> torch.Tensor | None:
          logits = self.logits_processor(self.lm_head, hidden_states)
@@ -1852,13 +1853,13 @@ index ac6e386f28fb..54d9a4cdd36c 100644
      def precompute_and_store_context_kv(
          self,
 diff --git a/vllm/model_executor/models/qwen3_dspark.py b/vllm/model_executor/models/qwen3_dspark.py
-index f4266ecb9cdd..9ab1d284ca08 100644
+index 8ce33f7..a5e8860 100644
 --- a/vllm/model_executor/models/qwen3_dspark.py
 +++ b/vllm/model_executor/models/qwen3_dspark.py
-@@ -22,6 +22,7 @@ import torch.nn as nn
+@@ -21,6 +21,7 @@ import torch
+ import torch.nn as nn
  
  from vllm.config import VllmConfig
- from vllm.logger import init_logger
 +from vllm.model_executor.layers.draft_vocab import draft_ids_to_target
  from vllm.model_executor.layers.linear import ReplicatedLinear
  from vllm.model_executor.layers.logits_processor import LogitsProcessor
@@ -1932,36 +1933,36 @@ index c7877bc966f7..a1037f3cb3e7 100644
      def combine_hidden_states(
          self,
 diff --git a/vllm/models/qwen4_exp/amd/mtp.py b/vllm/models/qwen4_exp/amd/mtp.py
-index 41e6bc82dd15..c4de4c8b9ab5 100644
+index 1c5f19e7..99c74250 100644
 --- a/vllm/models/qwen4_exp/amd/mtp.py
 +++ b/vllm/models/qwen4_exp/amd/mtp.py
 @@ -22,6 +22,7 @@ from transformers import Qwen4ExpTextConfig
  
- from vllm.compilation.decorators import support_torch_compile
  from vllm.config import VllmConfig, replace, set_current_vllm_config
+ from vllm.logger import init_logger
 +from vllm.model_executor.layers.draft_vocab import DraftVocab
  from vllm.model_executor.layers.layernorm import GemmaRMSNorm
  from vllm.model_executor.layers.linear import ColumnParallelLinear
  from vllm.model_executor.layers.logits_processor import LogitsProcessor
-@@ -426,6 +427,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
-             )
+@@ -416,6 +417,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
+         self.lm_head: ParallelLMHead | None = None
  
          self.logits_processor = LogitsProcessor(config.vocab_size)
 +        self.draft_vocab = DraftVocab(self.logits_processor, config.vocab_size)
          self.make_empty_intermediate_tensors = (
              self.model.make_empty_intermediate_tensors
          )
-@@ -456,7 +458,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
-     def compute_logits(
-         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
-     ) -> torch.Tensor | None:
+@@ -449,7 +451,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
+         assert self.lm_head is not None, (
+             "lm_head must be shared from the target model before inference"
+         )
 -        return self.logits_processor(self.lm_head, hidden_states)
 +        return self.draft_vocab.compute_logits(self.lm_head, hidden_states)
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          def remap_weight_names():
 diff --git a/vllm/models/qwen4_exp/nvidia/mtp.py b/vllm/models/qwen4_exp/nvidia/mtp.py
-index 6c5026b0ae37..d3d35430783d 100644
+index fa2f11bc9e7f2b1a474d4d024155f6d33ae08afa..be89a8c29b0b99cb951b27b92bcaa9551c1d0ed5 100644
 --- a/vllm/models/qwen4_exp/nvidia/mtp.py
 +++ b/vllm/models/qwen4_exp/nvidia/mtp.py
 @@ -24,6 +24,7 @@ from vllm import envs
@@ -1972,18 +1973,18 @@ index 6c5026b0ae37..d3d35430783d 100644
  from vllm.model_executor.layers.layernorm import GemmaRMSNorm
  from vllm.model_executor.layers.linear import ColumnParallelLinear
  from vllm.model_executor.layers.logits_processor import LogitsProcessor
-@@ -441,6 +442,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
-             )
+@@ -469,6 +470,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
+         self.lm_head: ParallelLMHead | None = None
  
          self.logits_processor = LogitsProcessor(config.vocab_size)
 +        self.draft_vocab = DraftVocab(self.logits_processor, config.vocab_size)
          self.make_empty_intermediate_tensors = (
              self.model.make_empty_intermediate_tensors
          )
-@@ -471,7 +473,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
-     def compute_logits(
-         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
-     ) -> torch.Tensor | None:
+@@ -502,7 +504,7 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
+         assert self.lm_head is not None, (
+             "lm_head must be shared from the target model before inference"
+         )
 -        return self.logits_processor(self.lm_head, hidden_states)
 +        return self.draft_vocab.compute_logits(self.lm_head, hidden_states)
  
